@@ -18,8 +18,10 @@ def generate_launch_description():
     data = Path(os.getenv("PALM_HOME", Path.home() / ".local/share/g1_palm_detector"))
     config = data / "config.json"
     saved = json.loads(config.read_text()) if config.is_file() else {}
+    conda_python = Path.home() / "miniconda3/envs/g1-palm/bin/python"
+    default_python = conda_python if os.access(conda_python, os.X_OK) else data / "python/bin/python3.12"
     defaults = {
-        "python": ("PALM_PYTHON", data / "python/bin/python3.12"),
+        "python": ("PALM_PYTHON", default_python),
         "model": ("PALM_MODEL", data / "models/hand_landmarker.task"),
         "urdf": ("PALM_URDF", Path.home() / "g1_29dof_rev_1_0_with_inspire_hand_FTP.urdf"),
         "sdk": ("UNITREE_SDK", Path.home() / "unitree_sdk2_python"),

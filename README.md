@@ -2,72 +2,216 @@
 
 Нода `/palm_detector` получает RGB и выровненную глубину от камеры головы, находит открытую ладонь с помощью MediaPipe и публикует её центр в `/cv/hand_pos`. Координаты заданы в метрах относительно `base_link`. Для пересчёта используются URDF и углы пояса из `rt/lf/lowstate`. Детектор работает на CPU и не отправляет команды движения.
 
-## Обычный запуск на роботе
+## Обычный запуск на кексе
 
-Если пакет уже собран и камера работает, откройте терминал на G1 и выполните
+Если пакет уже собран, модель настроена и камера работает, откройте терминал на G1. Для ROS используйте системный Python. Если в начале строки терминала есть `(base)` или `(g1-palm)`, сначала выйдите из Conda, как описано в шаге 3.2.
 
 ```bash
-cd ~/g1/g1_palm_detector
+cd ~/cv_palm_detector/g1_palm_detector
 source ./env.sh
 ros2 launch g1_palm_detector palm.launch.py
 ```
 
 Остановка — Ctrl+C. Launch-файл запускает детектор и чтение пояса. Камера работает отдельно.
 
-## Первая установка на G1
+## Первый запуск на кексе
 
-Команды ниже выполняйте **на бортовом компьютере G1** в Bash под обычным пользователем. Пример рассчитан на ARM64, Ubuntu 22.04, ROS 2 Humble и G1 с кистями Inspire FTP. Для первой установки нужны интернет и доступ к репозиторию пакетов ROS 2. Docker не нужен.
+На кексе уже есть Ubuntu 22.04 ARM64, ROS 2 Humble, драйвер RealSense, OpenCV, инструменты сборки, Unitree SDK, Cyclone DDS, URDF и Miniconda. Системные пакеты устанавливать не требуется. Все команды выполняйте на G1 в Bash под обычным пользователем. Для загрузки исходников, MediaPipe и модели потребуется интернет.
 
-### 1. Проверить систему и установить зависимости
+| Задача | Какой Python используется |
+| --- | --- |
+| Сборка ROS, нода и чтение пояса | `/usr/bin/python3` |
+| Распознавание ладони | Python 3.12 из `g1-palm` |
+
+### 1. Открыть репозиторий
+
+На кексе рабочая копия с ROS-нодой находится в `~/cv_palm_detector/g1_palm_detector`. В старом каталоге `~/g1_palm_detector` может остаться версия без ROS. Проверьте путь и ветку.
 
 ```bash
-uname -m
-grep PRETTY_NAME /etc/os-release
-ls /opt/ros/humble/setup.bash
+cd ~/cv_palm_detector/g1_palm_detector
+git status -sb
+ls env.sh setup.sh package.xml launch/palm.launch.py
 ```
 
-Проверьте, что архитектура — `aarch64` и файл окружения Humble существует. Если ROS ещё не установлен, сначала установите [ROS 2 Humble для Ubuntu 22.04](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html) с ROS Base. Команды `apt` ниже рассчитаны на настроенный репозиторий ROS 2.
+Если вы уже на ветке `ros_node` и файлы есть, переходите к шагу 2. Чтобы обновить эту ветку из [форка](https://github.com/brodayagabro/g1_palm_detector/tree/ros_node), сначала сохраните локальные изменения, затем выполните `git pull --ff-only origin ros_node`.
+
+<details>
+<summary>Если репозитория ещё нет</summary>
 
 ```bash
-sudo apt update
-sudo apt install -y build-essential cmake git curl ca-certificates \
-  python3-dev python3-venv python3-pip python3-numpy python3-opencv \
-  python3-colcon-common-extensions libportaudio2 libgl1 libglib2.0-0 \
-  ros-humble-ament-cmake ros-humble-ros2launch ros-humble-launch-ros \
-  ros-humble-rclpy ros-humble-message-filters ros-humble-tf2-ros-py \
-  ros-humble-geometry-msgs ros-humble-sensor-msgs ros-humble-std-msgs
+mkdir -p ~/cv_palm_detector
+cd ~/cv_palm_detector
+git clone --branch ros_node https://github.com/brodayagabro/g1_palm_detector.git
 ```
 
-### 2. Получить исходники в каталоге проекта
+</details>
 
-Если репозитория на G1 ещё нет, после публикации ветки `ros_node` выполните
-
-```bash
-mkdir -p ~/g1
-git clone --branch ros_node https://github.com/Gor513/g1_palm_detector.git ~/g1/g1_palm_detector
-```
-
-**Если проект уже есть на роботе**, используйте существующий каталог. Для обновления из Git сначала проверьте `git status` и сохраните свои локальные изменения. В чистой рабочей копии выполните
+### 2. Проверить готовое окружение без установки
 
 ```bash
-cd ~/g1/g1_palm_detector
-git fetch origin
-git switch ros_node
-git pull --ff-only origin ros_node
-```
-
-Если вы уже перенесли текущую версию вручную, пропустите команды Git. В любом случае проверьте файлы и подключите окружение.
-
-```bash
-cd ~/g1/g1_palm_detector
-ls package.xml CMakeLists.txt launch/palm.launch.py setup.sh env.sh
+cd ~/cv_palm_detector/g1_palm_detector
 source ./env.sh
+~/miniconda3/bin/conda --version
 echo "$ROS_DISTRO / $ROS_DOMAIN_ID"
+ros2 pkg prefix ament_cmake
+ros2 pkg prefix realsense2_camera
+/usr/bin/python3 -c 'from catkin_pkg.package import parse_package; print(parse_package("package.xml").name)'
 ```
 
-Обычно выводится `humble / 0`. [env.sh](env.sh) подключает Humble, скрипты `~/ros2_humble/ros2-linux/setup.bash` и `~/unitree_ros2/setup.sh` при наличии, а после сборки и `install/local_setup.bash` из текущего проекта. Если камера в другом домене ROS, в каждом терминале после `source` задайте её `ROS_DOMAIN_ID`. Для чтения телеметрии через Unitree SDK используется DDS-домен 0.
+Ожидаются `humble / 0`, пути к обоим пакетам и строка `g1_palm_detector`. Последняя команда проверяет, что системный Python может прочитать описание пакета. В ROS 2 Humble инструмент `ament_cmake` использует для этого модуль `catkin_pkg`.
 
-### 3. Подготовить Unitree SDK и описание робота
+[env.sh](env.sh) подключает Humble, окружение Unitree и локальную сборку пакета. Если камера в другом домене ROS, после `source` задайте её `ROS_DOMAIN_ID` во всех терминалах. Для телеметрии через SDK используется DDS-домен 0.
+
+### 3. Установить MediaPipe через Conda
+
+Откройте **новый терминал на G1**, пока без `source ./env.sh`. Если команда `conda activate` недоступна, выполните `source ~/miniconda3/etc/profile.d/conda.sh`.
+
+**3.1. Создайте окружение один раз.** Если `g1-palm` уже есть, пропустите эту команду.
+
+```bash
+conda create -n g1-palm python=3.12 pip
+```
+
+**3.2. Установите зависимости и выйдите из Conda.**
+
+```bash
+cd ~/cv_palm_detector/g1_palm_detector
+conda activate g1-palm
+python -m pip install -r requirements-g1.txt
+conda deactivate
+conda deactivate
+echo "CONDA_SHLVL=$CONDA_SHLVL"
+command -v python3
+```
+
+При активации `g1-palm` поверх `base` первая команда `conda deactivate` возвращает в `base`. Вторая выходит из `base`. Перед сборкой проверьте, что `CONDA_SHLVL=0` и `python3` указывает на `/usr/bin/python3`. Если в новом терминале автоматически активируется `(base)`, для выхода из него достаточно одного `conda deactivate`.
+
+**3.3. Скачайте модель и сохраните настройки.** Этот шаг нужен и после успешной установки MediaPipe. Пакет из pip содержит библиотеку. Файл модели `hand_landmarker.task` загружается отдельно.
+
+```bash
+cd ~/cv_palm_detector/g1_palm_detector
+source ./env.sh
+PALM_PYTHON="$HOME/miniconda3/envs/g1-palm/bin/python" \
+PALM_TELEMETRY_PYTHON=/usr/bin/python3 bash setup.sh
+```
+
+С указанными путями скрипт использует готовые интерпретаторы и пропускает установку Python, MediaPipe и Cyclone DDS. Он скачивает недостающую модель, проверяет зависимости и записывает пути в `config.json`. Дождитесь сообщения `Проверены зависимости и пути`. Проверьте оба файла.
+
+```bash
+ls -lh ~/.local/share/g1_palm_detector/{config.json,models/hand_landmarker.task}
+```
+
+Если пакет уже собран, после этого можно сразу перейти к шагу 6. Для запуска ноды активировать Conda больше не нужно.
+
+### 4. Собрать ROS-пакет
+
+Выполните при первой установке или после изменения состава пакета. Если пакет уже собран и ROS его видит, переходите к проверке камеры.
+
+```bash
+cd ~/cv_palm_detector/g1_palm_detector
+source ./env.sh
+/usr/bin/colcon build --paths . --symlink-install \
+  --cmake-args -DPython3_EXECUTABLE:FILEPATH=/usr/bin/python3
+source ./install/local_setup.bash
+```
+
+Дождитесь `1 package finished`. Явный путь к системному Python заменяет сохранённый в CMake путь к Miniconda. Удалять `build` и `install` не требуется.
+
+**Проверка уже собранного пакета** без повторной сборки и запуска нод
+
+```bash
+cd ~/cv_palm_detector/g1_palm_detector
+source ./env.sh
+ros2 pkg prefix g1_palm_detector
+ros2 launch g1_palm_detector palm.launch.py --show-args
+```
+
+Проверьте, что пакет найден в `~/cv_palm_detector/g1_palm_detector/install`. Аргумент `python` должен указывать на `miniconda3/envs/g1-palm/bin/python`, а `telemetry_python` — на `/usr/bin/python3`. Если видите `.local/share/g1_palm_detector/python/bin/python3.12` вместо Conda, проверьте шаг 3.3. Для изменения путей к модели и Python пересборка не требуется.
+
+### 5. Проверить камеру головы
+
+```bash
+source ~/cv_palm_detector/g1_palm_detector/env.sh
+ros2 topic list | grep /camera/
+```
+
+Для работы нужны следующие топики и TF из `camera_depth_optical_frame` в оптический фрейм RGB.
+
+| Топик | Данные |
+| --- | --- |
+| `/camera/camera/color/image_raw` | `sensor_msgs/msg/Image`, rgb8 или bgr8 |
+| `/camera/camera/aligned_depth_to_color/image_raw` | `sensor_msgs/msg/Image`, 16UC1 в мм или 32FC1 в метрах |
+| `/camera/camera/aligned_depth_to_color/camera_info` | `sensor_msgs/msg/CameraInfo` |
+
+Если все три топика уже есть, переходите к проверке одного кадра. Если камера не запущена, откройте **отдельный терминал на G1**. На кексе пакет `realsense2_camera` уже установлен. Запустите драйвер и оставьте терминал открытым.
+
+```bash
+source ~/cv_palm_detector/g1_palm_detector/env.sh
+ros2 launch realsense2_camera rs_launch.py \
+  camera_namespace:=camera camera_name:=camera \
+  enable_color:=true enable_depth:=true enable_sync:=true \
+  align_depth.enable:=true publish_tf:=true \
+  rgb_camera.color_profile:=640x480x15 depth_module.depth_profile:=640x480x15
+```
+
+В исходном терминале проверьте один кадр.
+
+```bash
+cd ~/cv_palm_detector/g1_palm_detector
+source ./env.sh
+bash collect_acceptance.sh --probe
+```
+
+Ожидается JSON с `"frames": 1` и ненулевым числом в `valid_depth_points`. Если префикс топиков отличается, например `/camera`, выполните `export PALM_CAMERA_NS=/camera` перед проверкой и запуском детектора.
+
+### 6. Запустить детектор
+
+```bash
+cd ~/cv_palm_detector/g1_palm_detector
+source ./env.sh
+ros2 launch g1_palm_detector palm.launch.py
+```
+
+Оставьте терминал открытым. Дождитесь сообщения `Ожидаю RGB-D. Выход: /cv/hand_pos`. Аргументы запуска можно переопределить, например `ros2 launch g1_palm_detector palm.launch.py camera_ns:=/camera`.
+
+### 7. Проверить публикацию
+
+В новом терминале на G1 выйдите из автоматически активированного `base`, если он есть, и выполните
+
+```bash
+source ~/cv_palm_detector/g1_palm_detector/env.sh
+ros2 node info /palm_detector
+ros2 topic info /cv/hand_pos --verbose
+ros2 topic echo /cv/hand_pos --once
+```
+
+Покажите камере одну раскрытую ладонь при неподвижном корпусе. Команда `echo --once` ждёт первого распознавания.
+
+| Выход | Тип | Содержимое |
+| --- | --- | --- |
+| `/cv/hand_pos` | `geometry_msgs/msg/PointStamped` | Координаты в метрах в `base_link` (pelvis), исходная метка времени RGB. Очередь 1, reliable, volatile. |
+| `/cv/error` | `std_msgs/msg/String` | Ошибки потока и синхронизации |
+
+Рабочая зона задана в [launch/palm.launch.py](launch/palm.launch.py) аргументами `--zone-min` и `--zone-max`. Относительно базы ось X направлена вперёд (0,29–0,47 м), Y влево (от −0,17 до 0,18 м), Z вверх (0,11–0,285 м). При потере ладони старая точка не повторяется.
+
+## Диагностика
+
+В терминале с подключённым окружением выполните `ros2 topic echo /cv/error`. Ошибки до создания ноды видны в терминале запуска.
+
+| Симптом | Что проверить |
+| --- | --- |
+| `ModuleNotFoundError: No module named 'catkin_pkg'` | Если в ошибке указан `miniconda3/bin/python3`, CMake выбрал `base`. Проверьте выход из Conda по шагу 3.2 и системный Python по шагу 2. Для исправления кэша используйте команду шага 4. Устанавливать `catkin_pkg` в окружение MediaPipe не нужно. |
+| `Package 'g1_palm_detector' not found` | Выполните шаг 4 и подключите `env.sh` в текущем терминале. |
+| Ошибка Python, модели или URDF | Проверьте пути в `ros2 launch g1_palm_detector palm.launch.py --show-args` и повторите шаг 3.3 на G1. |
+| Нет `rt/lf/lowstate` | Проверьте штатную телеметрию, подключение SDK к сети робота и DDS-домен 0. |
+| Нет RGB-D или TF | Проверьте префикс камеры, домен ROS и параметры `align_depth.enable` и `publish_tf`. |
+| `stale_frame` | Проверьте часы камеры и детектора. Возраст кадра должен быть от 0 до 1,5 с. |
+| `stale_pose` | Расхождение времени кадра и чтения пояса превысило 2 с. Проверьте синхронизацию часов и поступление телеметрии. |
+| Топик есть, но точек нет | Проверьте рабочую зону и глубину. Нужна одна открытая ладонь при неподвижном поясе. |
+
+## Если на другом G1 нет SDK или URDF
+
+На кексе этот раздел можно пропустить. На другом роботе подготовьте файлы до проверки на шаге 2.
 
 Если SDK уже есть в `~/unitree_sdk2_python`, команда ниже использует его.
 
@@ -96,128 +240,7 @@ fi
 ls -l "$urdf"
 ```
 
-Если файлы уже находятся в других каталогах, перед шагом 4 задайте `UNITREE_SDK` с абсолютным путём к каталогу, содержащему `unitree_sdk2py`, и `PALM_URDF` с полным путём к файлу.
-
-### 4. Установить MediaPipe и модель
-
-Запускайте скрипт без `sudo`, из обычной оболочки без активированной Conda или venv.
-
-```bash
-cd ~/g1/g1_palm_detector
-source ./env.sh
-bash setup.sh
-cat ~/.local/share/g1_palm_detector/config.json
-```
-
-[setup.sh](setup.sh) проверяет ROS, SDK и URDF. Если системный Python не может импортировать SDK с Cyclone DDS, скрипт собирает Cyclone DDS и создаёт отдельное окружение для телеметрии. Затем он устанавливает локальный Python 3.12 для ARM64, зависимости из [requirements-g1.txt](requirements-g1.txt) и модель `hand_landmarker.task`. Скрипт проверяет SHA-256 Python и модели и сохраняет пути в `~/.local/share/g1_palm_detector/config.json`. Этот файл создаётся на самом роботе.
-
-<details>
-<summary>Если Python и модель уже установлены в старом комплекте G1</summary>
-
-Вместо обычного `bash setup.sh` укажите каталог с `python`, `site` и `models`. Замените `g1-palm.XXXXXX` на имя своего каталога.
-
-```bash
-cd ~/g1/g1_palm_detector
-source ./env.sh
-old="$HOME/g1-palm.XXXXXX"
-PALM_PYTHON="$old/python/bin/python3.12" PALM_SITE="$old/site" \
-PALM_MODEL="$old/models/hand_landmarker.task" bash setup.sh --configure-only
-```
-
-Режим `--configure-only` проверяет существующие зависимости и сохраняет пути. Если для SDK используется отдельный Python с Cyclone DDS, укажите его через `PALM_TELEMETRY_PYTHON`.
-
-</details>
-
-### 5. Собрать пакет в корне репозитория
-
-```bash
-cd ~/g1/g1_palm_detector
-source ./env.sh
-colcon build --paths . --symlink-install
-source ./install/local_setup.bash
-ros2 pkg prefix g1_palm_detector
-ros2 launch g1_palm_detector palm.launch.py --show-args
-```
-
-Ожидайте `1 package finished`, путь к пакету в `~/g1/g1_palm_detector/install` и список аргументов запуска. Проверьте пути к Python, модели, SDK и URDF. При `--symlink-install` после правок Python достаточно перезапустить ноду. При изменении состава пакета или CMake повторите сборку.
-
-### 6. Проверить камеру головы
-
-```bash
-ros2 topic list | grep /camera/
-```
-
-Для работы нужны следующие топики и TF из `camera_depth_optical_frame` в оптический фрейм RGB.
-
-| Топик | Данные |
-| --- | --- |
-| `/camera/camera/color/image_raw` | `sensor_msgs/msg/Image`, rgb8 или bgr8 |
-| `/camera/camera/aligned_depth_to_color/image_raw` | `sensor_msgs/msg/Image`, 16UC1 в мм или 32FC1 в метрах |
-| `/camera/camera/aligned_depth_to_color/camera_info` | `sensor_msgs/msg/CameraInfo` |
-
-Если все три топика уже есть, переходите к проверке одного кадра. Если камера не запущена, откройте **отдельный терминал на G1**. При отсутствии пакета установите его командой `sudo apt install ros-humble-realsense2-camera`. Запустите драйвер и оставьте терминал открытым.
-
-```bash
-source ~/g1/g1_palm_detector/env.sh
-ros2 launch realsense2_camera rs_launch.py \
-  camera_namespace:=camera camera_name:=camera \
-  enable_color:=true enable_depth:=true enable_sync:=true \
-  align_depth.enable:=true publish_tf:=true \
-  rgb_camera.color_profile:=640x480x15 depth_module.depth_profile:=640x480x15
-```
-
-В исходном терминале проверьте один кадр.
-
-```bash
-cd ~/g1/g1_palm_detector
-bash collect_acceptance.sh --probe
-```
-
-Ожидается JSON с `"frames": 1` и ненулевым числом в `valid_depth_points`. Если префикс топиков отличается, например `/camera`, выполните `export PALM_CAMERA_NS=/camera` перед проверкой и запуском детектора.
-
-### 7. Запустить детектор
-
-```bash
-cd ~/g1/g1_palm_detector
-source ./env.sh
-ros2 launch g1_palm_detector palm.launch.py
-```
-
-Оставьте терминал открытым. Дождитесь сообщения `Ожидаю RGB-D. Выход: /cv/hand_pos`. Аргументы запуска можно переопределить, например `ros2 launch g1_palm_detector palm.launch.py camera_ns:=/camera`.
-
-### 8. Проверить публикацию
-
-В новом терминале на G1 выполните
-
-```bash
-source ~/g1/g1_palm_detector/env.sh
-ros2 node info /palm_detector
-ros2 topic info /cv/hand_pos --verbose
-ros2 topic echo /cv/hand_pos --once
-```
-
-Покажите камере одну раскрытую ладонь при неподвижном корпусе. Команда `echo --once` ждёт первого распознавания.
-
-| Выход | Тип | Содержимое |
-| --- | --- | --- |
-| `/cv/hand_pos` | `geometry_msgs/msg/PointStamped` | Координаты в метрах в `base_link` (pelvis), исходная метка времени RGB. Очередь 1, reliable, volatile. |
-| `/cv/error` | `std_msgs/msg/String` | Ошибки потока и синхронизации |
-
-Рабочая зона задана в [launch/palm.launch.py](launch/palm.launch.py) аргументами `--zone-min` и `--zone-max`. Относительно базы ось X направлена вперёд (0,29–0,47 м), Y влево (от −0,17 до 0,18 м), Z вверх (0,11–0,285 м). При потере ладони старая точка не повторяется.
-
-## Диагностика
-
-В терминале с подключённым окружением выполните `ros2 topic echo /cv/error`. Ошибки до создания ноды видны в терминале запуска.
-
-| Симптом | Что проверить |
-| --- | --- |
-| `Package 'g1_palm_detector' not found` | Выполните шаг 5 и подключите `env.sh` в текущем терминале. |
-| Ошибка Python, модели или URDF | Проверьте пути в `ros2 launch g1_palm_detector palm.launch.py --show-args` и повторите шаг 4 на G1. |
-| Нет `rt/lf/lowstate` | Проверьте штатную телеметрию, подключение SDK к сети робота и DDS-домен 0. |
-| Нет RGB-D или TF | Проверьте префикс камеры, домен ROS и параметры `align_depth.enable` и `publish_tf`. |
-| `stale_frame` | Проверьте часы камеры и детектора. Возраст кадра должен быть от 0 до 1,5 с. |
-| `stale_pose` | Расхождение времени кадра и чтения пояса превысило 2 с. Проверьте синхронизацию часов и поступление телеметрии. |
-| Топик есть, но точек нет | Проверьте рабочую зону и глубину. Нужна одна открытая ладонь при неподвижном поясе. |
+Для нестандартных путей перед шагом 3.3 задайте `UNITREE_SDK` с абсолютным путём к каталогу, содержащему `unitree_sdk2py`, и `PALM_URDF` с полным путём к файлу.
 
 ## Как поменять формат cv/hand_pos
 

@@ -105,9 +105,15 @@ class PalmNode(RgbdCapture):
 
 def main():
     args = remove_ros_args()[1:]
-    if len(args) < 3 or "--waist" not in args:
+    if len(args) < 3 or "--waist" not in args or "--model" not in args:
         sys.exit("Запуск: ros2 launch g1_palm_detector palm.launch.py")
     python, cache, *detector_args = args
+    model = Path(detector_args[detector_args.index("--model") + 1])
+    if not os.access(python, os.X_OK):
+        sys.exit(f"Нет Python для MediaPipe: {python}. Проверьте PALM_PYTHON и шаг 3 README.")
+    if not model.is_file() or not model.stat().st_size:
+        sys.exit(f"Нет модели ладони: {model}. Выполните шаг 3.3 README или укажите model:=путь.")
+
     waist = Path(detector_args[detector_args.index("--waist") + 1])
     deadline = time.monotonic() + 8
     while not waist.is_file():

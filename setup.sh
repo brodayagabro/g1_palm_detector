@@ -6,6 +6,10 @@ data=${PALM_HOME:-$HOME/.local/share/g1_palm_detector}
 sdk=${UNITREE_SDK:-$HOME/unitree_sdk2_python}
 urdf=${PALM_URDF:-$HOME/g1_29dof_rev_1_0_with_inspire_hand_FTP.urdf}
 model=${PALM_MODEL:-$data/models/hand_landmarker.task}
+# Reuse the detector environment without installing packages into it.
+if [[ -z ${PALM_PYTHON:-} && -x $HOME/miniconda3/envs/g1-palm/bin/python ]]; then
+    PALM_PYTHON="$HOME/miniconda3/envs/g1-palm/bin/python"
+fi
 python=${PALM_PYTHON:-$data/python/bin/python3.12}
 telemetry=${PALM_TELEMETRY_PYTHON:-/usr/bin/python3}
 
