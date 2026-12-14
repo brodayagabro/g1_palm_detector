@@ -1,6 +1,6 @@
 # Детектор ладони Unitree G1 • ROS 2 Humble
 
-Нода `/palm_detector` получает RGB и выровненную глубину от камеры головы, находит открытую ладонь с помощью MediaPipe и публикует её центр в `/cv/hand_pos`. Координаты заданы в метрах относительно `base_link`. Для пересчёта используются URDF и углы пояса из `rt/lf/lowstate`. Детектор работает на CPU и не отправляет команды движения.
+Нода `/palm_detector` получает RGB и выровненную глубину от камеры головы, находит открытую ладонь с помощью MediaPipe и публикует её центр в `/cv/hand_pos`. Координаты заданы в метрах относительно `base_link`. Для пересчёта используются URDF и углы пояса из `rt/lf/lowstate`.
 
 ## Обычный запуск на кексе
 
@@ -14,14 +14,24 @@ ros2 launch g1_palm_detector palm.launch.py
 
 Остановка — Ctrl+C. Launch-файл запускает детектор и чтение пояса. Камера работает отдельно.
 
-## Первый запуск на кексе
+## Зависимости для развёртывания на G1
 
-На кексе уже есть Ubuntu 22.04 ARM64, ROS 2 Humble, драйвер RealSense, OpenCV, инструменты сборки, Unitree SDK, Cyclone DDS, URDF и Miniconda. Системные пакеты устанавливать не требуется. Все команды выполняйте на G1 в Bash под обычным пользователем. Для загрузки исходников, MediaPipe и модели потребуется интернет.
-
-| Задача | Какой Python используется |
+| Компонент | Что требуется |
 | --- | --- |
-| Сборка ROS, нода и чтение пояса | `/usr/bin/python3` |
-| Распознавание ладони | Python 3.12 из `g1-palm` |
+| Платформа | Бортовой компьютер G1 с Ubuntu 22.04 ARM64 (`aarch64`), Bash и [ROS 2 Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html). Для загрузки исходников и модели нужны Git, `curl`, `sha256sum` и доступ в интернет. |
+| Сборка ROS | `colcon`, CMake, `ament_cmake` и модуль `catkin_pkg` для системного `/usr/bin/python3` (Python 3.10). |
+| ROS-нода и запуск | `rclpy`, `ament_index_python`, `ros2launch`, `launch`, `launch_ros`, `message_filters`, `tf2_ros_py` (импорт `tf2_ros`), `sensor_msgs`, `geometry_msgs`, `std_msgs`, NumPy и OpenCV (`cv2`). Зависимости пакета перечислены в [package.xml](package.xml). |
+| Камера головы | RealSense D435i, SDK `librealsense2` и ROS-драйвер `realsense2_camera` из [официального репозитория realsense-ros](https://github.com/realsenseai/realsense-ros). Драйвер публикует RGB, выровненную глубину, `CameraInfo` и TF. Настройка описана в [шаге 5](#5-проверить-камеру-головы). |
+| Телеметрия G1 | [Unitree SDK2 Python](https://github.com/unitreerobotics/unitree_sdk2_python), Python-модуль `cyclonedds` и доступ к `rt/lf/lowstate` в DDS-домене 0. Для запуска по умолчанию системный Python должен импортировать SDK и Cyclone DDS. |
+| Геометрия | URDF `g1_29dof_rev_1_0_with_inspire_hand_FTP.urdf` с креплением камеры `d435_link`. Для другой установки проверьте [пути к SDK и URDF](#если-на-другом-g1-нет-sdk-или-urdf). |
+| Распознавание на CPU | Miniconda, окружение `g1-palm` с Python 3.12 и pip. Основные пакеты — `mediapipe==1.2.3`, `numpy==1.26.4` и `opencv-contrib-python==4.11.0.86`. Полный список версий — в [requirements-g1.txt](requirements-g1.txt). |
+| Модель | Файл `hand_landmarker.task` в `~/.local/share/g1_palm_detector/models/`. Его загружает [setup.sh](setup.sh) на шаге 3.3. |
+
+На кексе уже проверены системные зависимости ROS, драйвер камеры, SDK, Cyclone DDS, URDF и Miniconda. Начните с проверки окружения. Для этого варианта установки не нужны Docker, CUDA или `pyrealsense2` в окружении детектора.
+
+## Первый запуск на G1
+
+Все команды выполняйте на G1 в Bash под обычным пользователем. Для сборки и запуска ROS используйте системный Python. Окружение Conda нужно только для процесса распознавания.
 
 ### 1. Открыть репозиторий
 
@@ -53,12 +63,16 @@ cd ~/cv_palm_detector/g1_palm_detector
 source ./env.sh
 ~/miniconda3/bin/conda --version
 echo "$ROS_DISTRO / $ROS_DOMAIN_ID"
+command -v colcon cmake git curl sha256sum
 ros2 pkg prefix ament_cmake
 ros2 pkg prefix realsense2_camera
+/usr/bin/python3 -c 'import rclpy, ament_index_python, launch, launch_ros, message_filters, tf2_ros, sensor_msgs.msg, geometry_msgs.msg, std_msgs.msg, numpy, cv2'
+PYTHONPATH="$HOME/unitree_sdk2_python:$PYTHONPATH" /usr/bin/python3 -c 'from unitree_sdk2py.core.channel import ChannelSubscriber; from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_'
+ls ~/g1_29dof_rev_1_0_with_inspire_hand_FTP.urdf
 /usr/bin/python3 -c 'from catkin_pkg.package import parse_package; print(parse_package("package.xml").name)'
 ```
 
-Ожидаются `humble / 0`, пути к обоим пакетам и строка `g1_palm_detector`. Последняя команда проверяет, что системный Python может прочитать описание пакета. В ROS 2 Humble инструмент `ament_cmake` использует для этого модуль `catkin_pkg`.
+Ожидаются `humble / 0`, пути к программам, пакетам и URDF, затем строка `g1_palm_detector`. При успешном импорте Python-модули ничего не выводят. Последняя команда проверяет, что системный Python может прочитать описание пакета. В ROS 2 Humble инструмент `ament_cmake` использует для этого модуль `catkin_pkg`.
 
 [env.sh](env.sh) подключает Humble, окружение Unitree и локальную сборку пакета. Если камера в другом домене ROS, после `source` задайте её `ROS_DOMAIN_ID` во всех терминалах. Для телеметрии через SDK используется DDS-домен 0.
 
@@ -130,6 +144,10 @@ ros2 launch g1_palm_detector palm.launch.py --show-args
 
 ### 5. Проверить камеру головы
 
+Если вы настраиваете камеру на другом G1, откройте [официальный репозиторий RealSense ROS 2](https://github.com/realsenseai/realsense-ros/tree/ros2-master). В нём есть [установка SDK и ROS-драйвера для Ubuntu](https://github.com/realsenseai/realsense-ros/blob/ros2-master/README.md#installation-on-ubuntu), [запуск ноды камеры](https://github.com/realsenseai/realsense-ros/blob/ros2-master/README.md#start-the-camera-node) и [описание параметров](https://github.com/realsenseai/realsense-ros/blob/ros2-master/README.md#parameters). Если драйвер собран из исходников, после `env.sh` подключите `install/local_setup.bash` из рабочей области драйвера.
+
+**Сначала проверьте, запущена ли камера.** На кексе драйвер уже установлен.
+
 ```bash
 source ~/cv_palm_detector/g1_palm_detector/env.sh
 ros2 topic list | grep /camera/
@@ -143,7 +161,7 @@ ros2 topic list | grep /camera/
 | `/camera/camera/aligned_depth_to_color/image_raw` | `sensor_msgs/msg/Image`, 16UC1 в мм или 32FC1 в метрах |
 | `/camera/camera/aligned_depth_to_color/camera_info` | `sensor_msgs/msg/CameraInfo` |
 
-Если все три топика уже есть, переходите к проверке одного кадра. Если камера не запущена, откройте **отдельный терминал на G1**. На кексе пакет `realsense2_camera` уже установлен. Запустите драйвер и оставьте терминал открытым.
+Если камера уже запущена, проверьте параметры и префикс топиков. Не запускайте второй экземпляр драйвера для той же камеры. Если нода камеры отсутствует, откройте **отдельный терминал на G1**. Пример для D435i использует 640×480 при 15 кадрах/с. Запустите драйвер и оставьте терминал открытым.
 
 ```bash
 source ~/cv_palm_detector/g1_palm_detector/env.sh
@@ -154,7 +172,17 @@ ros2 launch realsense2_camera rs_launch.py \
   rgb_camera.color_profile:=640x480x15 depth_module.depth_profile:=640x480x15
 ```
 
-В исходном терминале проверьте один кадр.
+**Проверьте параметры в исходном терминале.** При стандартных именах нода камеры называется `/camera/camera`.
+
+```bash
+ros2 param get /camera/camera enable_sync
+ros2 param get /camera/camera align_depth.enable
+ros2 param get /camera/camera publish_tf
+```
+
+Ожидаемое значение всех трёх параметров — `true`. Параметр `enable_sync` синхронизирует цвет и глубину, `align_depth.enable` совмещает пиксели глубины с RGB, а `publish_tf` публикует преобразование между оптическими фреймами. Детектор сопоставляет три сообщения с разбросом меток менее 30 мс. Он использует отдельные [топики изображений и калибровки](https://github.com/realsenseai/realsense-ros/blob/ros2-master/README.md#published-topics). Включать объединённый топик `rgbd` или облако точек не требуется.
+
+**Проверьте один кадр через детектор.**
 
 ```bash
 cd ~/cv_palm_detector/g1_palm_detector
@@ -211,7 +239,7 @@ ros2 topic echo /cv/hand_pos --once
 
 ## Если на другом G1 нет SDK или URDF
 
-На кексе этот раздел можно пропустить. На другом роботе подготовьте файлы до проверки на шаге 2.
+На кексе этот раздел можно пропустить. На другом роботе подготовьте файлы до проверки на шаге 2. Зависимости SDK и настройка Cyclone DDS описаны в [инструкции Unitree](https://github.com/unitreerobotics/unitree_sdk2_python#installation).
 
 Если SDK уже есть в `~/unitree_sdk2_python`, команда ниже использует его.
 
@@ -240,7 +268,7 @@ fi
 ls -l "$urdf"
 ```
 
-Для нестандартных путей перед шагом 3.3 задайте `UNITREE_SDK` с абсолютным путём к каталогу, содержащему `unitree_sdk2py`, и `PALM_URDF` с полным путём к файлу.
+Для нестандартных путей подставьте их в проверку на шаге 2 и перед шагом 3.3 задайте `UNITREE_SDK` с абсолютным путём к каталогу, содержащему `unitree_sdk2py`, и `PALM_URDF` с полным путём к файлу.
 
 ## Как поменять формат cv/hand_pos
 
