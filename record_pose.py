@@ -1,4 +1,4 @@
-"""Record a short RGB-D clip with read-only G1 waist telemetry using onboard Python 3.8."""
+"""Record a short ROS RGB-D clip with read-only G1 waist telemetry."""
 
 import argparse
 import json
@@ -39,12 +39,10 @@ def record(args):
                 raise RuntimeError("Нужен G1 mode_machine=5 с углами пояса в режиме PR")
 
         with args.output.open("xb") as frames:
-            command = [str(args.capture), str(args.frames)]
-            if args.serial:
-                command.append(args.serial)
+            command = ["/usr/bin/python3", "-B", str(args.capture), str(args.frames)]
             with subprocess.Popen(command, stdout=frames) as capture:
                 try:
-                    result = capture.wait(timeout=15)
+                    result = capture.wait(timeout=23)
                 except subprocess.TimeoutExpired:
                     capture.terminate()
                     try:
@@ -71,7 +69,6 @@ def record(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, type=Path)
-    parser.add_argument("--serial", help="Серийный номер из librealsense при нескольких камерах")
     parser.add_argument("--frames", type=int, choices=range(1, 41), default=30,
                         metavar="1–40")
     parser.add_argument("output", type=Path)

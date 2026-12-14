@@ -13,3 +13,6 @@ bundle*/
 *.jsonl
 once.*/
 run.*/
+/build/
+/install/
+/log/

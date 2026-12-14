@@ -12,8 +12,12 @@ import xml.etree.ElementTree as ET
 import cv2
 import numpy as np
 
+from aligned_rgbd import MAX_FRAME_AGE_MS
 from g1_geometry import g1_camera_matrix
 from palm import FRAME, Stream, detect_frame, emit, hand_detector, vector
+
+
+MAX_POSE_SKEW_MS = 2000
 
 
 def latest_frames(stream):
@@ -36,18 +40,23 @@ def latest_frames(stream):
                 ended = True
                 ready.notify()
 
+    def consume():
+        nonlocal pending
+        while True:
+            with ready:
+                if not ready.wait_for(lambda: pending is not None or ended, timeout=3):
+                    raise RuntimeError("Камера перестала присылать RGB-D кадры")
+                frame = pending
+                pending = None
+                if frame is None:
+                    if error is not None:
+                        raise error
+                    return
+            yield frame
+
+    # Drain the camera pipe even while MediaPipe loads, keeping just the newest frame.
     Thread(target=receive, daemon=True).start()
-    while True:
-        with ready:
-            if not ready.wait_for(lambda: pending is not None or ended, timeout=3):
-                raise RuntimeError("Камера перестала присылать RGB-D кадры")
-            frame = pending
-            pending = None
-            if frame is None:
-                if error is not None:
-                    raise error
-                return
-        yield frame
+    return consume()
 
 
 def run(args):
@@ -60,11 +69,11 @@ def run(args):
         raise ValueError("Некорректные границы рабочей зоны")
     source = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)
     stream = Stream(source)
-    if "D435I" not in stream.profile["model"].upper():
-        raise ValueError("Ожидалась встроенная D435i")
+    stream.check_g1_camera()
 
+    frames = latest_frames(stream)
     with hand_detector(args.model, confidence=0.35) as detector:
-        for index, frame in enumerate(latest_frames(stream)):
+        for index, frame in enumerate(frames):
             now_ms = time.time_ns() / 1_000_000
             pose = json.loads(args.waist.read_text(encoding="utf-8"))
             if now_ms - pose["read_unix_ms"] > 2000:
@@ -73,10 +82,10 @@ def run(args):
                 raise RuntimeError("Изменился режим телеметрии G1")
             row = {"frame_id": FRAME, "timestamp_ms": frame.timestamp_ms,
                    "transform_source": "urdf_nominal"}
-            if not 0 <= now_ms - frame.timestamp_ms <= 350:
+            if not 0 <= now_ms - frame.timestamp_ms <= MAX_FRAME_AGE_MS:
                 emit(dict(row, status="stale_frame"))
                 continue
-            if abs(pose["read_unix_ms"] - frame.timestamp_ms) > 250:
+            if abs(pose["read_unix_ms"] - frame.timestamp_ms) > MAX_POSE_SKEW_MS:
                 emit(dict(row, status="stale_pose"))
                 continue
             if np.any(np.abs(vector(pose["waist_speed_rad_s"])) > 0.08):
@@ -90,7 +99,7 @@ def run(args):
             )
             age_ms = time.time_ns() / 1_000_000 - frame.timestamp_ms
             row["age_ms"] = round(age_ms)
-            if age_ms > 350:
+            if age_ms > MAX_FRAME_AGE_MS:
                 status = "stale_frame"
             elif len(found) == 1:
                 uv, point = found[0]

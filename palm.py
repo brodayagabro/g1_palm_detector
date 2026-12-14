@@ -11,6 +11,8 @@ import time
 
 import numpy as np
 
+import aligned_rgbd
+
 
 PALM = [0, 5, 9, 13, 17]
 FINGERS = [(5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20)]
@@ -72,7 +74,12 @@ class Frame:
 class Stream:
     def __init__(self, source):
         self.source = source
-        if read_exact(source, 8) != b"G1RGBD01":
+        magic = read_exact(source, 8)
+        self.aligned = magic == aligned_rgbd.MAGIC
+        if self.aligned:
+            self.read_aligned_header()
+            return
+        if magic != b"G1RGBD01":
             raise ValueError("Неизвестный формат потока RGB-D")
         self.width, self.height, depth_width, depth_height = struct.unpack(
             "<4I", read_exact(source, 16)
@@ -93,6 +100,30 @@ class Stream:
         self.translation = extrinsics[9:]
         self.profile["depth_to_color"] = extrinsics.tolist()
 
+    def read_aligned_header(self):
+        self.width, self.height, size = struct.unpack("<3I", read_exact(self.source, 12))
+        if not all(0 < n <= 4096 for n in (self.width, self.height, size)):
+            raise ValueError("Некорректный заголовок ROS RGB-D")
+        metadata = json.loads(read_exact(self.source, size))
+        color = aligned_rgbd.ColorProfile(metadata["frame_id"], tuple(metadata["k"]),
+                                          tuple(metadata["d"]), metadata["distortion_model"])
+        extrinsics = aligned_rgbd.validate_extrinsics(metadata["depth_to_color"])
+        self.count = self.width * self.height
+        self.profile = {
+            "source": "ros", "frame_id": color.frame_id,
+            "rgb_size": [self.width, self.height], "depth_size": [self.width, self.height],
+            "k": list(color.k), "d": list(color.d), "distortion_model": color.distortion_model,
+            "depth_to_color": extrinsics.tolist(),
+        }
+        # Aligned vertices are already in color coordinates. Only the URDF mount needs TF.
+        self.rotation, self.translation = np.eye(3, dtype=np.float32), np.zeros(3, dtype=np.float32)
+        self.pixels, self.rays = color.pixel_rays(self.width, self.height)
+
+    def check_g1_camera(self):
+        # ROS CameraInfo does not identify a USB model. Select the G1 camera by namespace.
+        if not self.aligned and "D435I" not in self.profile["model"].upper():
+            raise ValueError("Ожидалась встроенная D435i")
+
     def read_label(self):
         size, = struct.unpack("<I", read_exact(self.source, 4))
         if not 0 < size <= 256:
@@ -104,9 +135,17 @@ class Stream:
             if len(timestamp) < 8:
                 timestamp += read_exact(self.source, 8 - len(timestamp))
             timestamp_ms, = struct.unpack("<d", timestamp)
+            if not np.isfinite(timestamp_ms):
+                raise ValueError("Некорректное время RGB-D кадра")
             rgb = np.frombuffer(
                 read_exact(self.source, self.width * self.height * 3), dtype=np.uint8
             ).reshape((self.height, self.width, 3))
+            if self.aligned:
+                depth = np.frombuffer(read_exact(self.source, self.count * 4), dtype="<f4")
+                depth = np.where(np.isfinite(depth) & (depth > 0), depth, 0)
+                vertices = self.rays * depth[:, None]
+                yield Frame(timestamp_ms, rgb, vertices, self.pixels, self.rotation, self.translation)
+                continue
             vertices = np.frombuffer(
                 read_exact(self.source, self.count * 12), dtype="<f4"
             ).reshape((-1, 3))
@@ -223,8 +262,9 @@ def nominal_config(args):
     with args.input.open("rb") as source:
         stream = Stream(source)
         timestamps = [frame.timestamp_ms for frame in stream]
-    if not timestamps or "D435I" not in stream.profile["model"].upper():
-        raise ValueError("Нужна запись RGB-D со встроенной D435i")
+    stream.check_g1_camera()
+    if not timestamps:
+        raise ValueError("Нет кадров RGB-D")
     if not np.isfinite(timestamps).all() or np.any(np.diff(timestamps) <= 0):
         raise ValueError("Время RGB-D кадров должно возрастать")
     if "samples" in telemetry:
@@ -577,7 +617,7 @@ def detect_frame(detector, frame, zone, args, deadline=None, search_phase=0):
 
 def detect(args, stream):
     zone, source = load_zone(args.calibration, stream.profile) if args.calibration else (None, None)
-    frame_id = FRAME if zone is not None else COLOR_FRAME
+    frame_id = FRAME if zone is not None else stream.profile.get("frame_id", COLOR_FRAME)
     if args.roi is not None:
         x, y, width, height = args.roi
         if x < 0 or y < 0 or width < 32 or height < 32 or (
