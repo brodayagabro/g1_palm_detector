@@ -9,7 +9,6 @@ from threading import Condition, Thread
 import time
 import xml.etree.ElementTree as ET
 
-import cv2
 import numpy as np
 
 from aligned_rgbd import MAX_FRAME_AGE_MS
@@ -44,8 +43,8 @@ def latest_frames(stream):
         nonlocal pending
         while True:
             with ready:
-                if not ready.wait_for(lambda: pending is not None or ended, timeout=3):
-                    raise RuntimeError("Камера перестала присылать RGB-D кадры")
+                # PalmNode reports camera outages. Only a closed pipe ends the stream.
+                ready.wait_for(lambda: pending is not None or ended)
                 frame = pending
                 pending = None
                 if frame is None:
@@ -60,6 +59,8 @@ def latest_frames(stream):
 
 
 def run(args):
+    import cv2
+
     cv2.setNumThreads(1)
     robot = ET.parse(args.urdf).getroot()
     if robot.get("name") != "g1_29dof_rev_1_0_with_inspire_hand_FTP":

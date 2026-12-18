@@ -12,10 +12,21 @@ from geometry_msgs.msg import PointStamped, TransformStamped
 from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import String
 
+from live_palm import latest_frames
 from palm import Stream
 from palm_node import PalmNode
 from ros_rgbd_capture import CAMERA_INFO_TOPIC, COLOR_TOPIC, DEPTH_OPTICAL_FRAME, DEPTH_TOPIC
 from test_ros_rgbd import messages
+
+
+class WorkerTest(unittest.TestCase):
+    def test_wait_past_camera_timeout(self):
+        def stream():
+            yield "before"
+            time.sleep(3.3)
+            yield "after"
+
+        self.assertEqual(list(latest_frames(stream())), ["before", "after"])
 
 
 class PalmTopicTest(unittest.TestCase):
@@ -46,7 +57,7 @@ class PalmTopicTest(unittest.TestCase):
             rclpy.spin_once(self.node, timeout_sec=0.02)
         self.assertTrue(condition())
 
-    def test_from_camera_to_point(self):
+    def camera_publishers(self):
         rgb, depth, info = messages()
         tf = TransformStamped()
         tf.header.frame_id = rgb.header.frame_id
@@ -59,11 +70,19 @@ class PalmTopicTest(unittest.TestCase):
         self.spin_until(lambda: all(pub.get_subscription_count() for pub, _ in pubs)
                         and self.node.hand_pos.get_subscription_count() > 0
                         and self.node.errors.get_subscription_count() > 0)
+        return pubs
+
+    def send_frame(self, pubs):
+        count = self.node.frames
         stamp = self.node.get_clock().now().to_msg()
         for pub, msg in pubs:
             msg.header.stamp = stamp
             pub.publish(msg)
-        self.spin_until(lambda: self.node.frames == 1)
+        self.spin_until(lambda: self.node.frames == count + 1)
+        return stamp
+
+    def test_from_camera_to_point(self):
+        stamp = self.send_frame(self.camera_publishers())
         frame, = Stream(io.BytesIO(self.frames.getvalue()))
         # Replace only the inference result. Capture and both DDS topics are real.
         result = dict(status="detected", timestamp_ms=frame.timestamp_ms,
@@ -82,6 +101,32 @@ class PalmTopicTest(unittest.TestCase):
         self.spin_until(lambda: bool(self.errors))
         self.assertEqual(self.errors[0].data, "stale_pose")
         self.assertEqual(len(self.points), 1)
+
+    def test_rgbd_outage_and_recovery(self):
+        pubs = self.camera_publishers()
+        self.send_frame(pubs)
+        old = dict(status="detected", timestamp_ms=self.node.stamps[-1][0],
+                   frame_id="base_link", xyz_m=[.4, -.1, .2])
+        # Advance only the watchdog so a delayed result would still pass the age check.
+        self.node.last_frame -= 3.1
+        self.spin_until(lambda: bool(self.errors))
+        self.assertEqual(self.errors[0].data, "rgbd_timeout")
+        self.assertFalse(self.node.stamps)
+        os.write(self.write_fd, json.dumps(old).encode() + b"\n")
+        self.node.read_results()
+        self.assertFalse(self.points)
+
+        stamp = self.send_frame(pubs)
+        fresh = dict(old, timestamp_ms=self.node.stamps[-1][0])
+        for result in (old, fresh):
+            os.write(self.write_fd, json.dumps(result).encode() + b"\n")
+        self.spin_until(lambda: bool(self.points))
+        self.assertEqual([p.header.stamp for p in self.points], [stamp])
+        self.assertEqual(len(self.errors), 1)
+        # A separate outage must be reported even inside the previous throttle window.
+        self.node.last_frame -= 3.1
+        self.spin_until(lambda: len(self.errors) == 2)
+        self.assertEqual(self.errors[1].data, "rgbd_timeout")
 
     def test_skip_missing_or_invalid_points(self):
         stamp = self.node.get_clock().now().to_msg()

@@ -37,6 +37,9 @@ def make_hand_pos(x, y, z, stamp):
 # --- Конец формата cv/hand_pos. ---
 
 
+RGBD_TIMEOUT_S = 3.0
+
+
 class PalmNode(RgbdCapture):
     def __init__(self, worker):
         super().__init__(worker.stdin, node_name="palm_detector")
@@ -64,13 +67,22 @@ class PalmNode(RgbdCapture):
         before = self.frames
         super().write_frame(rgb, depth, info)
         if self.frames != before:
+            if self.last_error == "rgbd_timeout":
+                self.last_error = None
+                self.get_logger().info("Поток RGB-D восстановлен")
             self.stamps.append((self.last_stamp / 1_000_000, rgb.header.stamp))
 
     def read_results(self):
         if self.worker.poll() is not None:
             raise RuntimeError(f"Детектор завершился с кодом {self.worker.returncode}")
-        if time.monotonic() - self.last_frame > 5:
-            self.report_error("Нет TF глубина–RGB" if self.waiting_for_tf and not self.frames
+        gap = time.monotonic() - self.last_frame
+        lost = self.frames > 0 and gap >= RGBD_TIMEOUT_S
+        if lost:
+            # Late results from before the outage must never match a new frame.
+            self.stamps.clear()
+            self.report_error("rgbd_timeout")
+        elif not self.frames and gap > 5:
+            self.report_error("Нет TF глубина–RGB" if self.waiting_for_tf
                               else "Нет синхронных RGB-D и CameraInfo")
         data = self.worker.stdout.read()
         if not data:
@@ -78,7 +90,8 @@ class PalmNode(RgbdCapture):
         self.pending += data
         while b"\n" in self.pending:
             line, self.pending = self.pending.split(b"\n", 1)
-            self.handle_result(json.loads(line))
+            if not lost:
+                self.handle_result(json.loads(line))
 
     def handle_result(self, row):
         status = row["status"]
